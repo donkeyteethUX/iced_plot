@@ -323,7 +323,7 @@ pub(crate) struct PickingPass {
     staging: Option<Buffer>,
     staging_size: u64,
 
-    // Mapping from instance_id (draw instance) -> (span_index, local_pt_index)
+    // Mapping from draw instance -> (span_index, original series point index)
     id_map: Vec<(u32, u32)>,
 
     pending: Option<PendingReadback>,
@@ -751,15 +751,14 @@ impl PickingPass {
         series: &[SeriesSpan],
     ) -> Option<PointId> {
         // IDs are 1-based instance index
-        let idx = (id as usize).saturating_sub(1);
+        let idx = (id as usize).checked_sub(1)?;
 
         if idx >= self.id_map.len() {
             return None;
         }
 
-        let (span_idx_u32, local_idx_u32) = self.id_map[idx];
+        let (span_idx_u32, point_index_u32) = self.id_map[idx];
         let span_idx = span_idx_u32 as usize;
-        let local_idx = local_idx_u32 as usize;
 
         if span_idx >= series.len() {
             return None;
@@ -769,15 +768,10 @@ impl PickingPass {
         if !span.pickable {
             return None;
         }
-        if local_idx >= span.point_indices.len() {
-            return None;
-        }
-
-        let point_index = span.point_indices[local_idx];
-
         Some(PointId {
             series_id: span.id,
-            point_index,
+            // rebuild_markers already maps filtered points to original indices.
+            point_index: point_index_u32 as usize,
         })
     }
 }
@@ -789,10 +783,46 @@ mod tests {
     use glam::{DVec2, Vec2};
     use iced::Rectangle;
 
-    use super::cpu_pick_hit;
+    use super::{PickingPass, cpu_pick_hit};
     use crate::{
         Color, LineStyle, Point, PointId, ShapeId, camera::Camera, plot_state::SeriesSpan,
     };
+
+    #[test]
+    fn gpu_pick_preserves_original_indices_after_filtered_points() {
+        let mut pass = PickingPass::default();
+        // Original point 1 was filtered out (e.g. NaN or invalid log value).
+        pass.set_id_map(vec![(0, 0), (0, 2), (0, 3)]);
+        let mut span = SeriesSpan {
+            id: ShapeId(1),
+            start: 0,
+            len: 3,
+            point_indices: Arc::from([0, 2, 3]),
+            line_style: None,
+            color: Color::BLACK,
+            marker: 0,
+            pickable: true,
+        };
+        for (id, point_index) in [(1, 0), (2, 2), (3, 3)] {
+            assert_eq!(
+                pass.decode_id_to_hit(id, &[], std::slice::from_ref(&span)),
+                Some(PointId {
+                    series_id: span.id,
+                    point_index
+                }),
+            );
+        }
+        assert_eq!(
+            pass.decode_id_to_hit(0, &[], std::slice::from_ref(&span)),
+            None
+        );
+        assert_eq!(
+            pass.decode_id_to_hit(4, &[], std::slice::from_ref(&span)),
+            None
+        );
+        span.pickable = false;
+        assert_eq!(pass.decode_id_to_hit(1, &[], &[span]), None);
+    }
 
     #[test]
     fn cpu_pick_skips_unpickable_series() {
