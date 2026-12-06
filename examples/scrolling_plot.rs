@@ -29,11 +29,11 @@ struct App {
     series_id: ShapeId,
     widget: PlotWidget,
     x: f64,
-    last_tick: std::time::Instant,
+    last_tick: Instant,
 }
 
 impl App {
-    fn update(&mut self, message: Message, now: std::time::Instant) {
+    fn update(&mut self, message: Message, now: Instant) {
         match message {
             Message::PlotMessage(plot_msg) => {
                 self.widget.update(plot_msg);
