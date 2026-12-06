@@ -15,6 +15,7 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
+          targets: wasm32-unknown-unknown
 
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
@@ -24,6 +25,9 @@ jobs:
 
       - name: Run Clippy
         run: cargo clippy --all-features --all-targets
+
+      - name: Check Wasm targets
+        run: cargo check --all-features --all-targets --target=wasm32-unknown-unknown
 
       - name: Install naga CLI
         run: cargo install naga-cli --version 29.0.3 --locked
