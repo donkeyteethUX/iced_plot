@@ -195,6 +195,14 @@ impl PlotState {
                 .y
                 .as_ref()
                 .is_some_and(|transform| transform.uses_axes_coordinates());
+            let world_marker_size = series
+                .marker_style
+                .as_ref()
+                .and_then(|marker| match marker.size {
+                    Size::World(size) => Some(size),
+                    Size::Pixels(_) => None,
+                })
+                .unwrap_or(0.0);
 
             // Add points and track bounds
             for (pos_index, &pos) in series.positions.iter().enumerate() {
@@ -211,14 +219,24 @@ impl PlotState {
                 if !x_uses_axes {
                     data_min_x =
                         Some(data_min_x.map_or(transformed[0], |min| min.min(transformed[0])));
-                    data_max_x =
-                        Some(data_max_x.map_or(transformed[0], |max| max.max(transformed[0])));
+                    let max_x = transformed[0]
+                        + if widget.x_axis_scale == AxisScale::Linear {
+                            world_marker_size
+                        } else {
+                            0.0
+                        };
+                    data_max_x = Some(data_max_x.map_or(max_x, |max| max.max(max_x)));
                 }
                 if !y_uses_axes {
                     data_min_y =
                         Some(data_min_y.map_or(transformed[1], |min| min.min(transformed[1])));
-                    data_max_y =
-                        Some(data_max_y.map_or(transformed[1], |max| max.max(transformed[1])));
+                    let max_y = transformed[1]
+                        + if widget.y_axis_scale == AxisScale::Linear {
+                            world_marker_size
+                        } else {
+                            0.0
+                        };
+                    data_max_y = Some(data_max_y.map_or(max_y, |max| max.max(max_y)));
                 }
                 if transformed[0] >= rightmost_x {
                     rightmost_x = transformed[0];
@@ -265,25 +283,6 @@ impl PlotState {
                 marker,
                 pickable: series.pickable,
             });
-
-            // If this series has a world-space marker, the data_max should be adjusted to account for the marker size.
-            if let Some(size) = series.marker_style.as_ref().and_then(|m| match m.size {
-                Size::World(size) => Some(size),
-                Size::Pixels(_) => None,
-            }) {
-                if !x_uses_axes
-                    && widget.x_axis_scale == AxisScale::Linear
-                    && let Some(max) = &mut data_max_x
-                {
-                    *max += size;
-                }
-                if !y_uses_axes
-                    && widget.y_axis_scale == AxisScale::Linear
-                    && let Some(max) = &mut data_max_y
-                {
-                    *max += size;
-                }
-            }
         }
 
         let data_min = (data_min_x.is_some() || data_min_y.is_some())
@@ -1405,6 +1404,51 @@ mod tests {
 
     use super::*;
     use crate::{PointId, Series};
+
+    #[test]
+    fn world_marker_bounds_are_independent_of_series_order() {
+        for reverse in [false, true] {
+            let mut series = vec![
+                Series::markers_only(
+                    vec![[100.0, 100.0]],
+                    crate::MarkerStyle::new_world(1.0, crate::MarkerType::Square),
+                ),
+                Series::markers_only(
+                    vec![[0.0, 0.0]],
+                    crate::MarkerStyle::new_world(10.0, crate::MarkerType::Square),
+                ),
+                Series::circles(vec![[50.0, 50.0]], 200.0),
+            ];
+            if reverse {
+                series.reverse();
+            }
+            let mut widget = PlotWidget::new();
+            for item in series {
+                widget.add_series(item).unwrap();
+            }
+            let mut state = PlotState::default();
+            state.rebuild_from_widget(&widget);
+            assert_eq!(state.data_min, Some(DVec2::ZERO));
+            assert_eq!(state.data_max, Some(DVec2::splat(101.0)));
+        }
+    }
+
+    #[test]
+    fn filtered_world_markers_do_not_extend_other_series_bounds() {
+        let mut widget = PlotWidget::new();
+        widget
+            .add_series(Series::circles(vec![[1.0, 2.0]], 5.0))
+            .unwrap();
+        widget
+            .add_series(Series::markers_only(
+                vec![[f64::NAN, 100.0]],
+                crate::MarkerStyle::new_world(1000.0, crate::MarkerType::Square),
+            ))
+            .unwrap();
+        let mut state = PlotState::default();
+        state.rebuild_from_widget(&widget);
+        assert_eq!(state.data_max, Some(DVec2::new(1.0, 2.0)));
+    }
 
     #[test]
     fn paired_series_fill_keeps_step_edges_with_duplicate_x() {
