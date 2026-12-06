@@ -116,7 +116,8 @@ fn draw_grid(frame: &mut Frame, state: &PlotState, bounds: Rectangle) {
 
 fn draw_fills(frame: &mut Frame, state: &PlotState, bounds: Rectangle) {
     for fill in state.fills.iter() {
-        for triangle in fill.vertices.chunks_exact(3) {
+        let (triangles, _) = fill.vertices.as_chunks::<3>();
+        for triangle in triangles {
             let points = [
                 world_to_canvas_point(triangle[0], &state.camera, &bounds),
                 world_to_canvas_point(triangle[1], &state.camera, &bounds),
