@@ -30,6 +30,21 @@ pub struct RenderParams<'a> {
     pub clip_bounds: &'a Rectangle<u32>,
 }
 
+/// Translate a screen-space clip interval into the plot's offscreen texture.
+fn local_scissor_axis(
+    origin: f32,
+    clip_origin: u32,
+    clip_extent: u32,
+    target_extent: u32,
+) -> (u32, u32) {
+    // Subtract before converting to unsigned coordinates: scrolling can move
+    // the plot origin above or left of the window. Round outward so fractional
+    // origins do not discard pixels needed by the final composite pass.
+    let start = ((clip_origin as f32 - origin).floor() as u32).min(target_extent);
+    let end = ((clip_origin as f32 + clip_extent as f32 - origin).ceil() as u32).min(target_extent);
+    (start, end.saturating_sub(start))
+}
+
 fn msaa_state() -> MultisampleState {
     MultisampleState {
         count: MSAA_SAMPLE_COUNT,
@@ -568,7 +583,7 @@ impl PlotRenderer {
         let scale_factor = viewport.scale_factor();
         let bounds_width = (bounds.width * scale_factor) as u32;
         let bounds_height = (bounds.height * scale_factor) as u32;
-        let viewport_size = viewport.physical_size();
+        // let viewport_size = viewport.physical_size();
 
         self.set_bounds(bounds_width, bounds_height);
         self.set_scale_factor(scale_factor);
@@ -576,7 +591,7 @@ impl PlotRenderer {
         // MSAA/resolve textures would only waste memory; `encode` self-guards
         // by early-returning when `msaa_targets` is `None`.
         if MSAA_SAMPLE_COUNT > 1 {
-            self.ensure_msaa_targets(device, viewport_size.width, viewport_size.height);
+            self.ensure_msaa_targets(device, bounds_width, bounds_height);
         }
 
         // Sync picking viewport
@@ -1674,6 +1689,19 @@ impl PlotRenderer {
         let width = self.bounds.width * self.scale_factor;
         let height = self.bounds.height * self.scale_factor;
 
+        let (sx, sw) = local_scissor_axis(
+            x,
+            params.clip_bounds.x,
+            params.clip_bounds.width,
+            msaa_targets.width,
+        );
+        let (sy, sh) = local_scissor_axis(
+            y,
+            params.clip_bounds.y,
+            params.clip_bounds.height,
+            msaa_targets.height,
+        );
+
         // Main pass (grid, lines, markers)
         {
             let mut pass = params.encoder.begin_render_pass(&RenderPassDescriptor {
@@ -1688,13 +1716,8 @@ impl PlotRenderer {
             });
 
             // Set viewport and scissor to respect bounds
-            pass.set_viewport(x, y, width, height, 0.0, 1.0);
-            pass.set_scissor_rect(
-                params.clip_bounds.x,
-                params.clip_bounds.y,
-                params.clip_bounds.width,
-                params.clip_bounds.height,
-            );
+            pass.set_viewport(0.0, 0.0, width, height, 0.0, 1.0);
+            pass.set_scissor_rect(sx, sy, sw, sh);
 
             // grid
             self.grid.draw(&mut pass, &self.camera_bind_group);
@@ -1759,13 +1782,8 @@ impl PlotRenderer {
             });
 
             // Set viewport and scissor for selection overlay as well
-            pass.set_viewport(x, y, width, height, 0.0, 1.0);
-            pass.set_scissor_rect(
-                params.clip_bounds.x,
-                params.clip_bounds.y,
-                params.clip_bounds.width,
-                params.clip_bounds.height,
-            );
+            pass.set_viewport(0.0, 0.0, width, height, 0.0, 1.0);
+            pass.set_scissor_rect(sx, sy, sw, sh);
 
             pass.set_pipeline(pipeline);
             // Draw selection if present
@@ -1799,13 +1817,8 @@ impl PlotRenderer {
             });
 
             // Set viewport and scissor for crosshairs overlay
-            pass.set_viewport(x, y, width, height, 0.0, 1.0);
-            pass.set_scissor_rect(
-                params.clip_bounds.x,
-                params.clip_bounds.y,
-                params.clip_bounds.width,
-                params.clip_bounds.height,
-            );
+            pass.set_viewport(0.0, 0.0, width, height, 0.0, 1.0);
+            pass.set_scissor_rect(sx, sy, sw, sh);
 
             pass.set_pipeline(pipeline);
             pass.set_vertex_buffer(0, vb.buffer.slice(..));
@@ -1821,14 +1834,7 @@ impl PlotRenderer {
                 timestamp_writes: None,
             });
 
-            pass.set_viewport(
-                0.0,
-                0.0,
-                msaa_targets.width as f32,
-                msaa_targets.height as f32,
-                0.0,
-                1.0,
-            );
+            pass.set_viewport(x, y, width, height, 0.0, 1.0);
             pass.set_scissor_rect(
                 params.clip_bounds.x,
                 params.clip_bounds.y,
@@ -1932,5 +1938,38 @@ fn line_width_params(width: Size) -> (f32, u32) {
             size.max(f64::EPSILON) as f32,
             crate::point::MARKER_SIZE_WORLD,
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::local_scissor_axis;
+
+    #[test]
+    fn offscreen_scissor_preserves_visible_rows_when_scrolled_above_window() {
+        // A 300px plot at y=-200 still has its last 100px visible.
+        assert_eq!(local_scissor_axis(-200.0, 0, 100, 300), (200, 100));
+    }
+
+    #[test]
+    fn offscreen_scissor_preserves_visible_columns_when_scrolled_left_of_window() {
+        assert_eq!(local_scissor_axis(-75.0, 25, 200, 400), (100, 200));
+    }
+
+    #[test]
+    fn offscreen_scissor_covers_fractional_edges_and_stays_inside_texture() {
+        for (origin, clip_origin, clip_extent, target_extent, expected) in [
+            (50.0, 75, 100, 300, (25, 100)),
+            (-200.5, 0, 99, 300, (200, 100)),
+            (50.5, 75, 100, 300, (24, 101)),
+            (50.0, 50, 301, 300, (0, 300)),
+            (-400.0, 0, 100, 300, (300, 0)),
+        ] {
+            assert_eq!(
+                local_scissor_axis(origin, clip_origin, clip_extent, target_extent),
+                expected,
+                "origin={origin}, clip_origin={clip_origin}, clip_extent={clip_extent}",
+            );
+        }
     }
 }
