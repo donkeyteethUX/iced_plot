@@ -117,7 +117,13 @@ pub fn default_tick_producer(min: f64, max: f64, size_pixels: f64) -> Vec<Tick> 
 
         ticks.push(Tick::new(value, step, weight));
 
-        value += step;
+        let next = value + step;
+        // At large coordinates, the requested spacing may be smaller than
+        // one representable increment. Stop instead of repeating this tick.
+        if next <= value {
+            break;
+        }
+        value = next;
     }
 
     ticks
@@ -175,4 +181,33 @@ pub fn nice_step(raw: f64) -> f64 {
         }
     }
     base * 10.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn narrow_ranges_at_large_coordinates_terminate() {
+        for (min, max) in [(1e16, 1e16 + 2.0), (-1e16, -1e16 + 2.0)] {
+            let ticks = default_tick_producer(min, max, 800.0);
+            assert!(!ticks.is_empty());
+            assert!(ticks.len() <= 21);
+            assert!(ticks.iter().all(|tick| tick.value.is_finite()));
+            assert!(ticks.windows(2).all(|pair| pair[0].value < pair[1].value));
+        }
+    }
+
+    #[test]
+    fn ordinary_ranges_keep_tick_spacing_and_weights() {
+        let ticks = default_tick_producer(-10.0, 10.0, 800.0);
+        assert_eq!(ticks.len(), 21);
+        for (index, tick) in ticks.iter().enumerate() {
+            assert_eq!(tick.value, index as f64 - 10.0);
+            assert_eq!(tick.step_size, 1.0);
+        }
+        assert_eq!(ticks[0].line_type, TickWeight::Major);
+        assert_eq!(ticks[5].line_type, TickWeight::Minor);
+        assert_eq!(ticks[6].line_type, TickWeight::SubMinor);
+    }
 }
