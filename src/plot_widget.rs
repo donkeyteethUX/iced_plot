@@ -211,6 +211,10 @@ impl PlotWidget {
     pub fn remove_series(&mut self, id: &ShapeId) -> Result<(), SeriesError> {
         if self.series.shift_remove(id).is_some() {
             self.hidden_shapes.remove(id);
+            self.hovered_points
+                .retain(|point_id, _| point_id.series_id != *id);
+            self.picked_points
+                .retain(|point_id, _| point_id.series_id != *id);
             self.data_version += 1;
             Ok(())
         } else {
@@ -2094,5 +2098,57 @@ pub(crate) fn world_to_screen_position_y(
         None
     } else {
         Some(screen_y)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn removing_series_clears_its_highlights_and_tooltips_only() {
+        let removed = Series::circles(vec![[0.0, 0.0], [1.0, 1.0]], 5.0);
+        let kept = Series::circles(vec![[0.0, 0.0], [1.0, 1.0]], 5.0);
+        let removed_id = removed.id;
+        let kept_id = kept.id;
+        let mut widget = crate::PlotWidgetBuilder::new()
+            .add_series(removed)
+            .add_series(kept)
+            .with_hover_highlight_provider(|_, _| Some("hover".into()))
+            .with_pick_highlight_provider(|_, _| Some("pick".into()))
+            .build()
+            .unwrap();
+        widget.camera_bounds = Some((
+            Camera::new(100, 100),
+            Rectangle::with_size(iced::Size::new(100.0, 100.0)),
+        ));
+        for series_id in [removed_id, kept_id] {
+            widget.add_hover_point(PointId {
+                series_id,
+                point_index: 0,
+            });
+            widget.add_pick_point(PointId {
+                series_id,
+                point_index: 1,
+            });
+        }
+        assert_eq!(widget.visible_highlighted_points().count(), 4);
+
+        widget.remove_series(&removed_id).unwrap();
+
+        assert_eq!(widget.hovered_points.len(), 1);
+        assert_eq!(widget.picked_points.len(), 1);
+        assert!(widget.hovered_points.contains_key(&PointId {
+            series_id: kept_id,
+            point_index: 0,
+        }));
+        assert!(widget.picked_points.contains_key(&PointId {
+            series_id: kept_id,
+            point_index: 1,
+        }));
+        assert_eq!(widget.visible_highlighted_points().count(), 2);
+        let mut state = PlotState::default();
+        state.rebuild_from_widget(&widget);
+        assert_eq!(state.highlighted_points.len(), 2);
     }
 }
