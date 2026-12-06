@@ -30,6 +30,21 @@ pub struct RenderParams<'a> {
     pub clip_bounds: &'a Rectangle<u32>,
 }
 
+/// Translate a screen-space clip interval into the plot's offscreen texture.
+fn local_scissor_axis(
+    origin: f32,
+    clip_origin: u32,
+    clip_extent: u32,
+    target_extent: u32,
+) -> (u32, u32) {
+    // Subtract before converting to unsigned coordinates: scrolling can move
+    // the plot origin above or left of the window. Round outward so fractional
+    // origins do not discard pixels needed by the final composite pass.
+    let start = ((clip_origin as f32 - origin).floor() as u32).min(target_extent);
+    let end = ((clip_origin as f32 + clip_extent as f32 - origin).ceil() as u32).min(target_extent);
+    (start, end.saturating_sub(start))
+}
+
 fn msaa_state() -> MultisampleState {
     MultisampleState {
         count: MSAA_SAMPLE_COUNT,
@@ -1674,16 +1689,18 @@ impl PlotRenderer {
         let width = self.bounds.width * self.scale_factor;
         let height = self.bounds.height * self.scale_factor;
 
-        let sx = params.clip_bounds.x.saturating_sub(x as u32);
-        let sy = params.clip_bounds.y.saturating_sub(y as u32);
-        let sw = params
-            .clip_bounds
-            .width
-            .min(msaa_targets.width.saturating_sub(sx));
-        let sh = params
-            .clip_bounds
-            .height
-            .min(msaa_targets.height.saturating_sub(sy));
+        let (sx, sw) = local_scissor_axis(
+            x,
+            params.clip_bounds.x,
+            params.clip_bounds.width,
+            msaa_targets.width,
+        );
+        let (sy, sh) = local_scissor_axis(
+            y,
+            params.clip_bounds.y,
+            params.clip_bounds.height,
+            msaa_targets.height,
+        );
 
         // Main pass (grid, lines, markers)
         {
@@ -1921,5 +1938,38 @@ fn line_width_params(width: Size) -> (f32, u32) {
             size.max(f64::EPSILON) as f32,
             crate::point::MARKER_SIZE_WORLD,
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::local_scissor_axis;
+
+    #[test]
+    fn offscreen_scissor_preserves_visible_rows_when_scrolled_above_window() {
+        // A 300px plot at y=-200 still has its last 100px visible.
+        assert_eq!(local_scissor_axis(-200.0, 0, 100, 300), (200, 100));
+    }
+
+    #[test]
+    fn offscreen_scissor_preserves_visible_columns_when_scrolled_left_of_window() {
+        assert_eq!(local_scissor_axis(-75.0, 25, 200, 400), (100, 200));
+    }
+
+    #[test]
+    fn offscreen_scissor_covers_fractional_edges_and_stays_inside_texture() {
+        for (origin, clip_origin, clip_extent, target_extent, expected) in [
+            (50.0, 75, 100, 300, (25, 100)),
+            (-200.5, 0, 99, 300, (200, 100)),
+            (50.5, 75, 100, 300, (24, 101)),
+            (50.0, 50, 301, 300, (0, 300)),
+            (-400.0, 0, 100, 300, (300, 0)),
+        ] {
+            assert_eq!(
+                local_scissor_axis(origin, clip_origin, clip_extent, target_extent),
+                expected,
+                "origin={origin}, clip_origin={clip_origin}, clip_extent={clip_extent}",
+            );
+        }
     }
 }
