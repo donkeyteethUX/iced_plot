@@ -222,6 +222,28 @@ impl PlotWidget {
         }
     }
 
+    /// Remove a vline from the plot by its ID.
+    pub fn remove_vline(&mut self, id: &ShapeId) -> Result<(), SeriesError> {
+        if self.vlines.shift_remove(id).is_some() {
+            self.hidden_shapes.remove(id);
+            self.data_version += 1;
+            Ok(())
+        } else {
+            Err(SeriesError::NotFound(*id))
+        }
+    }
+
+    /// Remove a hline from the plot by its ID.
+    pub fn remove_hline(&mut self, id: &ShapeId) -> Result<(), SeriesError> {
+        if self.hlines.shift_remove(id).is_some() {
+            self.hidden_shapes.remove(id);
+            self.data_version += 1;
+            Ok(())
+        } else {
+            Err(SeriesError::NotFound(*id))
+        }
+    }
+
     /// Remove a fill from the plot by its ID.
     pub fn remove_fill(&mut self, id: &ShapeId) -> Result<(), SeriesError> {
         if self.fills.shift_remove(id).is_some() {
@@ -452,6 +474,22 @@ impl PlotWidget {
     pub fn series_ids(&self) -> Vec<ShapeId> {
         self.series.keys().copied().collect()
     }
+
+    /// Get an iterator over the vlines ids in the plot.
+    pub fn vlines_ids(&self) -> Vec<ShapeId> {
+        self.vlines.keys().copied().collect()
+    }
+
+    /// Get an iterator over the hlines ids in the plot.
+    pub fn hlines_ids(&self) -> Vec<ShapeId> {
+        self.hlines.keys().copied().collect()
+    }
+
+    /// Get an iterator over the vlines ids in the plot.
+    pub fn fills_ids(&self) -> Vec<ShapeId> {
+        self.fills.keys().copied().collect()
+    }
+
     /// Get the position of a point in the plot.
     pub fn point_position(&self, point_id: PointId) -> Option<[f64; 2]> {
         self.series
@@ -2150,5 +2188,63 @@ mod tests {
         let mut state = PlotState::default();
         state.rebuild_from_widget(&widget);
         assert_eq!(state.highlighted_points.len(), 2);
+    }
+
+    #[test]
+    fn removing_fill_removes_exact_fill() {
+        let top = VLine::new(1.0);
+        let bottom = VLine::new(-1.0);
+        let removed = Fill::new(top.id, bottom.id);
+        let kept = Fill::new(top.id, bottom.id);
+        let removed_id = removed.id;
+        let kept_id = kept.id;
+        let mut widget = crate::PlotWidgetBuilder::new()
+            .add_vline(top)
+            .add_vline(bottom)
+            .add_fill(removed)
+            .add_fill(kept)
+            .build()
+            .unwrap();
+
+        assert_eq!(widget.fills_ids().len(), 2);
+        widget.remove_fill(&removed_id).unwrap();
+        assert_eq!(widget.fills_ids().len(), 1);
+        assert!(widget.fills_ids().contains(&kept_id));
+    }
+
+    #[test]
+    fn removing_vline_removes_exact_vline() {
+        let removed = VLine::new(1.0);
+        let kept = VLine::new(1.0);
+        let removed_id = removed.id;
+        let kept_id = kept.id;
+        let mut widget = crate::PlotWidgetBuilder::new()
+            .add_vline(removed)
+            .add_vline(kept)
+            .build()
+            .unwrap();
+
+        assert_eq!(widget.vlines_ids().len(), 2);
+        widget.remove_vline(&removed_id).unwrap();
+        assert_eq!(widget.vlines_ids().len(), 1);
+        assert!(widget.vlines_ids().contains(&kept_id));
+    }
+
+    #[test]
+    fn removing_hline_removes_exact_hline() {
+        let removed = HLine::new(1.0);
+        let kept = HLine::new(1.0);
+        let removed_id = removed.id;
+        let kept_id = kept.id;
+        let mut widget = crate::PlotWidgetBuilder::new()
+            .add_hline(removed)
+            .add_hline(kept)
+            .build()
+            .unwrap();
+
+        assert_eq!(widget.hlines_ids().len(), 2);
+        widget.remove_hline(&removed_id).unwrap();
+        assert_eq!(widget.hlines_ids().len(), 1);
+        assert!(widget.hlines_ids().contains(&kept_id));
     }
 }
